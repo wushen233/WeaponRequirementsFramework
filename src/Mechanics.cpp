@@ -1,5 +1,19 @@
 ﻿#include "pch.h"
+#include <fusionframework/InputHandlers.h>
+#include <fusionframework/WeaponTypes.h>
+#include <fusionframework/LeftHand.h>
+#include <fusionframework/Condition.h>
+#include <fusionframework/FormLookup.h>
+#include <RE/M/MeleeThrowHandler.h>
 #include "Mechanics.h"
+#include "NoticeGate.h"
+#include "RefreshQueue.h"
+#include "Swing.h"
+#include <fusionframework/PlayerUpdate.h>
+#include <fusionframework/ActorValues.h>
+#include <RE/U/UIUtils.h>
+#include <RE/B/BSInputDeviceManager.h>
+#include <RE/C/ControlMap.h>
 #include "Config.h"
 #include "ClassificationManager.h"
 #include <unordered_set>
@@ -9,7 +23,6 @@
 
 namespace WRF::Mechanics
 {
-	static std::atomic<std::chrono::steady_clock::time_point> s_attackLockoutUntil;
 
 	// =========================================================
 	// 基础工具与判定
@@ -50,29 +63,25 @@ namespace WRF::Mechanics
 		return false;
 	}
 
-	bool GetEquippedMainWeapon(RE::Actor* a_actor, RE::TESObjectWEAP*& a_weapon, RE::TBO_InstanceData*& a_instance) {
-		a_weapon = nullptr; a_instance = nullptr;
-		if (!a_actor || !a_actor->currentProcess || !a_actor->currentProcess->middleHigh) return false;
-		for (auto& item : a_actor->currentProcess->middleHigh->equippedItems) {
-			if (item.item.object && item.item.object->As<RE::TESObjectWEAP>()) {
-				auto w = item.item.object->As<RE::TESObjectWEAP>();
-				int cat = GetWeaponCategory(w, item.item.instanceData.get());
-				if (cat >= 1 && cat <= 3) { a_weapon = w; a_instance = item.item.instanceData.get(); return true; }
-			}
+	static EquippedWeapon ReadHand(RE::Actor* actor, std::uint32_t hand, bool resolveStack) {
+		if (!actor || !actor->currentProcess || !actor->currentProcess->middleHigh) return {};
+		auto item = fusionframework::lefthand::Equipped(*actor, hand);
+		auto weapon = item.object ? item.object->As<RE::TESObjectWEAP>() : nullptr;
+		if (!weapon) return {};
+		// Input callbacks need only the live hand instance and must not scan the inventory on each held frame.
+		if (resolveStack) {
+			auto selected = fusionframework::condition::SelectEquippedWeapon(*actor, item, hand);
+			if (selected && selected->instance) item.instanceData = selected->instance;
 		}
-		return false;
+		const auto category = GetWeaponCategory(weapon, item.instanceData.get());
+		if (category < 1 || category > 3) return {};
+		return {weapon, item.instanceData, category};
 	}
 
-	bool GetEquippedThrownWeapon(RE::Actor* a_actor, RE::TESObjectWEAP*& a_weapon, RE::TBO_InstanceData*& a_instance) {
-		a_weapon = nullptr; a_instance = nullptr;
-		if (!a_actor || !a_actor->currentProcess || !a_actor->currentProcess->middleHigh) return false;
-		for (auto& item : a_actor->currentProcess->middleHigh->equippedItems) {
-			if (item.item.object && item.item.object->As<RE::TESObjectWEAP>()) {
-				auto w = item.item.object->As<RE::TESObjectWEAP>();
-				if (GetWeaponCategory(w, item.item.instanceData.get()) == 4) { a_weapon = w; a_instance = item.item.instanceData.get(); return true; }
-			}
-		}
-		return false;
+	EquippedWeapon GetEquippedMainWeapon(RE::Actor* actor) {
+		auto right = ReadHand(actor, fusionframework::lefthand::kRightIndex, true);
+		if (right.weapon) return right;
+		return ReadHand(actor, fusionframework::lefthand::kLeftIndex, true);
 	}
 
 	bool IsPlayerInPowerArmor(RE::Actor* a_actor) {
@@ -90,14 +99,16 @@ namespace WRF::Mechanics
 		if (categories.Has("Weapon.Handling.Pistol") || categories.Has("Weapon.Handling.Rifle") ||
 			categories.Has("Weapon.Handling.Heavy")) return 3;
 		auto weapData = a_instance ? static_cast<RE::TESObjectWEAP::InstanceData*>(a_instance) : &a_weapon->weaponData;
-		auto wType = static_cast<std::uint32_t>(weapData->type.get());
-		if (wType == 10 || wType == 11) return 4; // Grenade/Mine
+		const auto type = weapData->type.get();
+		if (type == RE::WEAPON_TYPE::kGrenade || type == RE::WEAPON_TYPE::kMine) return 4; // Grenade/Mine
 		static auto kwdEx = RE::TESForm::GetFormByID(0x092A87);
 		static auto kwdTh = RE::TESForm::GetFormByID(0x0B2CA9);
 		if ((kwdEx && HasKeyword(a_weapon, a_instance, kwdEx->As<RE::BGSKeyword>())) || (kwdTh && HasKeyword(a_weapon, a_instance, kwdTh->As<RE::BGSKeyword>()))) return 4;
-		if (wType == 0) return 1;
-		if (wType >= 1 && wType <= 6) return 2;
-		if (wType >= 7 && wType <= 13) return 3;
+		if (type == RE::WEAPON_TYPE::kHandToHand) return 1;
+		if (fusionframework::itemrules::IsMeleeWeaponType(type)) return 2;
+		if (fusionframework::itemrules::IsRangedWeaponType(type)) return 3;
+		// Preserve the two legacy extension values outside CommonLib's named types.
+		if (static_cast<int>(type) == 12 || static_cast<int>(type) == 13) return 3;
 		return 0;
 	}
 
@@ -295,10 +306,18 @@ namespace WRF::Mechanics
 		return finalReq;
 	}
 
+	static RE::ActorValueInfo* StrengthValue() {
+		static auto* strength = fusionframework::forms::LookupForm<RE::ActorValueInfo>(0x2C2, "Fallout4.esm");
+		return strength;
+	}
+
 	float GetStrengthDeficit(RE::Actor* a_actor, RE::TESObjectWEAP* a_weapon, RE::TBO_InstanceData* a_instance) {
 		if (!a_actor || !Config::GetSingleton()->bModEnabled) return 0.0f;
-		if (!a_weapon && !GetEquippedMainWeapon(a_actor, a_weapon, a_instance)) return 0.0f;
-		static auto avStr = RE::TESForm::GetFormByID(0x2C2)->As<RE::ActorValueInfo>();
+		if (!a_weapon) {
+			const auto selected = GetEquippedMainWeapon(a_actor);
+			return selected.weapon ? GetStrengthDeficit(a_actor, selected.weapon, selected.instance.get()) : 0.0f;
+		}
+		auto* avStr = StrengthValue();
 		return std::max(0.0f, CalculateRequirement(a_actor, a_weapon, a_instance) - (avStr ? a_actor->GetActorValue(*avStr) : 5.0f));
 	}
 
@@ -369,14 +388,33 @@ namespace WRF::Mechanics
 
 	bool IsPlayerMoving() { auto pc = RE::PlayerControls::GetSingleton(); return pc && (pc->data.moveInputVec.x != 0 || pc->data.moveInputVec.y != 0); }
 	bool IsPlayerTryingToSprint() { auto p = RE::PlayerCharacter::GetSingleton(); return s_heldKeys.count("Sprint") || (p && p->sprintToggled); }
-	void TryShowSprintMsg() { RE::SendHUDMessage::ShowHUDMessage("$SprintBlockedMessage", nullptr, true, false); }
+	static bool SprintButtonHeld() {
+		auto controls = RE::ControlMap::GetSingleton();
+		auto devices = RE::BSInputDeviceManager::GetSingleton();
+		if (!controls || !devices) return false;
+		for (auto type : { RE::INPUT_DEVICE::kKeyboard, RE::INPUT_DEVICE::kMouse, RE::INPUT_DEVICE::kGamepad }) {
+			auto device = devices->devices[static_cast<int>(type)];
+			if (!device) continue;
+			const auto key = controls->GetMappedKey("Sprint", type);
+			if (key == RE::ControlMap::kInvalid || key == UINT32_MAX) continue;
+			const auto it = device->deviceButtons.find(key);
+			if (it != device->deviceButtons.end() && it->second && it->second->heldDownSecs > 0.f) return true;
+		}
+		return false;
+	}
 
+	static void TryShowSprintMsg() {
+		static NoticeGate gate;
+		if (!gate.Begin(std::chrono::steady_clock::now())) return;
+		RE::SendHUDMessage::ShowHUDMessage("$SprintBlockedMessage", nullptr, true, false);
+	}
 
 	void RefreshStatus(RE::Actor* a_actor) {
 		if (!a_actor) return;
 		auto cfg = Config::GetSingleton();
 
 		if (!cfg->bModEnabled) {
+			Swing::Reset();
 			if (g_restrictionLayer) g_restrictionLayer.reset(); s_isCurrentlyGated = s_isRunGated = false;
 			if (cfg->WRF_Mult_ScopeStability) a_actor->SetActorValue(*cfg->WRF_Mult_ScopeStability, 1.0f);
 			if (cfg->WRF_Mult_ConeOfFire) a_actor->SetActorValue(*cfg->WRF_Mult_ConeOfFire, 1.0f);
@@ -389,10 +427,12 @@ namespace WRF::Mechanics
 			UpdateMainPerkInternal(a_actor); return;
 		}
 
-		RE::TESObjectWEAP* w = nullptr;
-		RE::TBO_InstanceData* i = nullptr;
-		bool hasW = GetEquippedMainWeapon(a_actor, w, i);
-		float strDef = GetStrengthDeficit(a_actor);
+		const auto selected = GetEquippedMainWeapon(a_actor);
+		auto* w = selected.weapon;
+		auto* i = selected.instance.get();
+		const bool hasW = w != nullptr;
+		const float strDef = hasW ? GetStrengthDeficit(a_actor, w, i) : 0.0f;
+		Swing::Configure(selected.category, strDef, cfg->fMeleeStrPenaltyMult);
 		bool inPA = IsPlayerInPowerArmor(a_actor);
 		bool isDrawn = (a_actor->weaponState == RE::WEAPON_STATE::kDrawn || a_actor->weaponState == RE::WEAPON_STATE::kDrawing);
 
@@ -402,7 +442,7 @@ namespace WRF::Mechanics
 		int paState = hasW ? GetPAWeaponState(w, i) : 0;
 		if (hasW && paState == 0) {
 			float req = CalculateRequirement(a_actor, w, i);
-			static auto avStr = RE::TESForm::GetFormByID(0x2C2)->As<RE::ActorValueInfo>();
+			auto* avStr = StrengthValue();
 			if (req > (avStr ? a_actor->GetBaseActorValue(*avStr) : 5.0f)) paState = -1;
 		}
 
@@ -443,7 +483,7 @@ namespace WRF::Mechanics
 		s_lastR = restSprint;
 
 		float swayM = 1.0f, spreadM = 1.0f, vatsM = 1.0f; bool skillDef = false;
-		int cat = GetWeaponCategory(w, i);
+		const int cat = selected.category;
 		if (cfg->WRF_EquippedWeaponType) cfg->WRF_EquippedWeaponType->value = static_cast<float>(cat);
 
 		if (hasW) {
@@ -466,11 +506,29 @@ namespace WRF::Mechanics
 		UpdateMainPerkInternal(a_actor);
 	}
 
+	static RefreshQueue refreshQueue;
+
+	void WatchStrength() {
+		auto* strength = StrengthValue();
+		if (!strength) {
+			REX::WARN("[WRF] Strength form unavailable, skipping change listener");
+			return;
+		}
+		fusionframework::actorvalues::ChainModifiedCallback(*strength,
+			[](RE::Actor* actor, const RE::ActorValueInfo&, float, float, RE::Actor*) {
+				if (actor && actor == RE::PlayerCharacter::GetSingleton()) refreshQueue.Request();
+			});
+		REX::INFO("[WRF] Fusion strength listener registered form={:08X}", strength->GetFormID());
+	}
+
 	void QueuePostLoadRefresh() {
-		std::thread([]() {
-			std::this_thread::sleep_for(std::chrono::milliseconds(1500));
-			if (auto task = F4SE::GetTaskInterface()) task->AddTask([]() { RefreshStatus(RE::PlayerCharacter::GetSingleton()); });
-			}).detach();
+		Swing::Reset();
+		refreshQueue.AfterLoad(std::chrono::steady_clock::now());
+	}
+
+	static void OnPlayerUpdate(RE::PlayerCharacter* player, float) {
+		if (player && refreshQueue.Consume(std::chrono::steady_clock::now())) RefreshStatus(player);
+		Swing::UpdatePlayer(player);
 	}
 
 	void DumpWeaponDebugInfo(RE::TESObjectWEAP* a_weapon, RE::TBO_InstanceData* a_instance) {
@@ -488,29 +546,9 @@ namespace WRF::Mechanics
 		REX::INFO("==================================================");
 	}
 
-	void OnCombatDamageCalculate(RE::Actor* attacker, RE::TESObjectWEAP* weapon, float* damagePtr) {
-		if (!Config::GetSingleton()->bModEnabled || !attacker || !weapon || !damagePtr) return;
-
-		bool isThrown = weapon->IsThrownWeapon();
-		RE::TESObjectWEAP* eqWeap = nullptr;
-		RE::TBO_InstanceData* eqInst = nullptr;
-
-		if (!isThrown && GetEquippedMainWeapon(attacker, eqWeap, eqInst)) {
-			auto mults = CalculateDamageMults(attacker, eqWeap, eqInst);
-
-			// 🚀 核心修复：无论是近战还是枪械，实战伤害都只受技能惩罚影响
-			*damagePtr = (*damagePtr) * mults.skillMult;
-		}
-		else if (isThrown && GetEquippedThrownWeapon(attacker, eqWeap, eqInst)) {
-			auto mults = CalculateDamageMults(attacker, eqWeap, eqInst);
-			*damagePtr = (*damagePtr) * mults.skillMult;
-		}
-	}
-
 	class MenuEquipEvents : public RE::BSTEventSink<RE::MenuOpenCloseEvent>, public RE::BSTEventSink<RE::ActorEquipManagerEvent::Event> {
 	public:
 		RE::BSEventNotifyControl ProcessEvent(const RE::MenuOpenCloseEvent&, RE::BSTEventSource<RE::MenuOpenCloseEvent>*) override {
-			// [MOVED TO MCM] LoadAllSettings removed - reloads only on game load now
 			return RE::BSEventNotifyControl::kContinue;
 		}
 		RE::BSEventNotifyControl ProcessEvent(const RE::ActorEquipManagerEvent::Event& a_event, RE::BSTEventSource<RE::ActorEquipManagerEvent::Event>*) override {
@@ -519,11 +557,48 @@ namespace WRF::Mechanics
 				if (a_event.changeType == RE::ActorEquipManagerEvent::Type::kEquip && a_event.itemAffected) {
 					if (auto w = a_event.itemAffected->object->As<RE::TESObjectWEAP>()) DumpWeaponDebugInfo(w, a_event.itemAffected->instanceData.get());
 				}
-				if (auto t = F4SE::GetTaskInterface()) t->AddUITask([]() { RefreshStatus(RE::PlayerCharacter::GetSingleton()); });
+				refreshQueue.Request();
 			}
 			return RE::BSEventNotifyControl::kContinue;
 		}
 	} static g_events;
+
+	static bool GatePowerArmorAttack(void*, RE::ButtonEvent& event) {
+		const bool left = event.strUserEvent == "SecondaryAttack" || event.strUserEvent == "LeftAttack";
+		if (!left && event.strUserEvent != "PrimaryAttack" && event.strUserEvent != "RightAttack") return false;
+		const auto cfg = Config::GetSingleton();
+		if (!cfg->bModEnabled || !cfg->bPASoftGateEnabled || !event.QPressed()) return false;
+		auto player = RE::PlayerCharacter::GetSingleton();
+		if (!player || !player->GetWeaponMagicDrawn() || !IsPlayerInPowerArmor(player)) return false;
+		const auto hand = left ? fusionframework::lefthand::kLeftIndex : fusionframework::lefthand::kRightIndex;
+		const auto selected = ReadHand(player, hand, false);
+		auto weapon = selected.weapon;
+		if (!weapon) return false;
+		const int state = GetPAWeaponState(weapon, selected.instance.get());
+		if (state != 1) return false;
+		if (event.heldDownSecs > 0.0f) return true;
+		if (cfg->iPenaltyMode == 0) {
+			RE::UIUtils::PlayMenuSound("UIVATSNoTarget");
+			static NoticeGate gate;
+			if (gate.Begin(std::chrono::steady_clock::now())) {
+				RE::SendHUDMessage::ShowHUDMessage("$PowerArmorWeaponRestrictionsMSG", nullptr, true, true);
+			}
+			return true;
+		}
+		// Fusion restores the original button after this callback. Forward only a tap to avoid a held throw.
+		auto controls = RE::PlayerControls::GetSingleton();
+		auto melee = controls ? controls->meleeThrowHandler : nullptr;
+		if (melee && melee->inputEventHandlingEnabled) {
+			event.strUserEvent = cfg->strControl_Melee;
+			if (melee->ShouldHandleEvent(&event)) {
+				melee->OnButtonEvent(&event);
+				event.value = 0.0f;
+				event.heldDownSecs = 0.01f;
+				melee->OnButtonEvent(&event);
+			}
+		}
+		return true;
+	}
 
 	// Use the engine's handler list instead of replacing the shared PlayerControls vtable.
 	// This allows MSF/OAR and other input consumers to coexist in the same process.
@@ -546,14 +621,12 @@ namespace WRF::Mechanics
 			const bool curMoving = IsPlayerMoving();
 			if (curMoving && !s_wasMoving) {
 				if (s_isCurrentlyGated && IsPlayerTryingToSprint()) TryShowSprintMsg();
-				if (auto t = F4SE::GetTaskInterface()) t->AddTask([]() { RefreshStatus(RE::PlayerCharacter::GetSingleton()); });
+				refreshQueue.Request();
 			}
 			s_wasMoving = curMoving;
 
 			const std::string key = a_event->strUserEvent.c_str();
-			auto event = const_cast<RE::ButtonEvent*>(a_event);
-
-			const bool hold = event->value != 0;
+			const bool hold = a_event->value != 0;
 			bool first = false;
 			if (hold) {
 				if (!s_heldKeys.count(key)) { first = true; s_heldKeys.insert(key); }
@@ -562,53 +635,10 @@ namespace WRF::Mechanics
 			}
 
 			const bool drawn = player->GetWeaponMagicDrawn();
-			const bool attackInput = (key == "PrimaryAttack" || key == "RightAttack") && hold;
 			const auto now = std::chrono::steady_clock::now();
-			if (attackInput && drawn) {
-				RE::TESObjectWEAP* weapon = nullptr;
-				RE::TBO_InstanceData* instance = nullptr;
-				if (GetEquippedMainWeapon(player, weapon, instance)) {
-					const int category = GetWeaponCategory(weapon, instance);
-					if ((category == 1 || category == 2) && now < s_attackLockoutUntil.load()) {
-						event->value = 0.0f;
-						if (cfg->bDebugMode) REX::INFO("[WRF Debug] 攻击输入被拦截 (力量不足)");
-					}
-				}
-			}
-
-			if ((key == "PrimaryAttack" || key == "RightAttack") && drawn && cfg->bPASoftGateEnabled && IsPlayerInPowerArmor(player)) {
-				RE::TESObjectWEAP* w = nullptr; RE::TBO_InstanceData* i = nullptr;
-				if (GetEquippedMainWeapon(player, w, i) && GetPAWeaponState(w, i) == 1) {
-					if (cfg->iPenaltyMode == 0) {
-						if (first) RE::SendHUDMessage::ShowHUDMessage("$PowerArmorWeaponRestrictionsMSG", "WRF_WeaponJamSound", false, true);
-						event->value = 0.0f;
-					} else if (cfg->iPenaltyMode == 1) {
-						event->strUserEvent = cfg->strControl_Melee;
-					}
-				}
-			}
-
-			// Start recovery only for a fresh attack press that remains allowed after
-			// the power-armor soft gate. Undrawn presses only request a weapon draw.
-			if (attackInput && drawn && first && event->value != 0.0f) {
-				RE::TESObjectWEAP* weapon = nullptr;
-				RE::TBO_InstanceData* instance = nullptr;
-				if (GetEquippedMainWeapon(player, weapon, instance)) {
-					const int category = GetWeaponCategory(weapon, instance);
-					if (category == 1 || category == 2) {
-						const float deficit = GetStrengthDeficit(player, weapon, instance);
-						const float penaltyTime = deficit * cfg->fMeleeStrPenaltyMult;
-						if (penaltyTime > 0.1f) {
-							s_attackLockoutUntil = now + std::chrono::milliseconds(static_cast<int>(penaltyTime * 1000));
-							if (cfg->bDebugMode) REX::INFO("[WRF Debug] 输入阶段施加攻击粘滞: {:.2f}s", penaltyTime);
-						}
-					}
-				}
-			}
-
-			if (key == "Sprint" && first && s_isCurrentlyGated && curMoving) TryShowSprintMsg();
+			if (key == "Sprint" && first && s_isCurrentlyGated) TryShowSprintMsg();
 			if (first && (key == "ReadyWeapon" || ((key == "PrimaryAttack" || key == "RightAttack") && !drawn))) {
-				std::thread([]() { std::this_thread::sleep_for(std::chrono::milliseconds(150)); if (auto t = F4SE::GetTaskInterface()) t->AddTask([]() { RefreshStatus(RE::PlayerCharacter::GetSingleton()); }); }).detach();
+				refreshQueue.AfterDraw(now);
 			}
 		}
 
@@ -626,10 +656,16 @@ namespace WRF::Mechanics
 				} else if (weaponDrawn != wasWeaponDrawn) {
 					wasWeaponDrawn = weaponDrawn;
 					s_recentSprintSnapshot = IsPlayerTryingToSprint();
-					if (auto task = F4SE::GetTaskInterface())
-						task->AddTask([]() { RefreshStatus(RE::PlayerCharacter::GetSingleton()); });
+					refreshQueue.Request();
 				}
 			}
+
+			// The sprint layer can suppress the mapped event before PlayerInputHandler receives it.
+			static bool sprintHeld = false;
+			auto ui = RE::UI::GetSingleton();
+			const bool pressed = s_isCurrentlyGated && ui && !ui->GameIsPaused() && SprintButtonHeld();
+			if (pressed && !sprintHeld) TryShowSprintMsg();
+			sprintHeld = pressed;
 
 			if (!s_isRunGated && g_tripFrames.load() <= 0) return;
 			if (auto pc = RE::PlayerControls::GetSingleton()) {
@@ -647,6 +683,11 @@ namespace WRF::Mechanics
 	static std::unique_ptr<WRFInputHandler> g_inputHandler;
 
 	void InstallHooks() {
+		Swing::Install();
+		fusionframework::player::OnUpdate(110, OnPlayerUpdate);
+		using namespace fusionframework::input;
+		static const bool gated = AddButtonHandler(Button::kAttackBlock, -10, GatePowerArmorAttack);
+		REX::INFO("[WRF] Fusion PA attack handler registered={}", gated);
 		if (auto pc = RE::PlayerControls::GetSingleton()) {
 			if (!g_inputHandler) {
 				g_inputHandler = std::make_unique<WRFInputHandler>(pc->data);
@@ -656,7 +697,6 @@ namespace WRF::Mechanics
 		}
 		// The animation event vtable is shared with OAR/MSF, so WRF keeps its
 		// attack cooldown and draw-state refresh on the input/per-frame paths.
-		REX::INFO("[WRF] Animation vtable hook skipped for MSF/OAR compatibility");
 
 		auto eqMgr = RE::ActorEquipManager::GetSingleton();
 		if (eqMgr) eqMgr->RegisterSink(&g_events);

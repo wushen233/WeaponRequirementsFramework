@@ -8,6 +8,7 @@
 #include <RE/B/BSFixedString.h>
 #include <RE/T/TESDataHandler.h>
 #include <RE/T/TESForm.h>
+#include <fusionframework/FormLookup.h>
 
 namespace WRF
 {
@@ -40,25 +41,11 @@ namespace WRF
 				if (parsed != formIDView.size() || parsedID > UINT32_MAX) return nullptr;
 				const auto rawID = static_cast<RE::TESFormID>(parsedID);
 
-				const std::string plugin(pluginView);
-				const auto* mod = dataHandler->LookupModByName(plugin);
+				const auto* mod = fusionframework::forms::LoadedFile(pluginView);
 				if (!mod) return nullptr;
-
-				if (mod->IsLight()) {
-					// Accept either the plugin-local 12-bit ID or a full FElllrrr ID.
-					// Resolve by plugin name so a changed light index does not stale config.
-					if (rawID > 0x0FFF && (rawID >> 24) != 0xFE) return nullptr;
-					const auto localID = rawID <= 0x0FFF ? rawID : rawID & 0x0FFF;
-					if (auto* form = dataHandler->LookupForm(localID, plugin)) return form->As<T>();
-					return nullptr;
-				}
-
-				// Regular plugins use a 24-bit local ID. When a full FormID is supplied,
-				// strip its load-order byte and resolve against the named plugin.
-				if (rawID > 0x00FFFFFF && (rawID >> 24) == 0xFE) return nullptr;
-				const auto localID = rawID <= 0x00FFFFFF ? rawID : rawID & 0x00FFFFFF;
-				if (auto* form = dataHandler->LookupForm(localID, plugin)) return form->As<T>();
-				return nullptr;
+				const bool fullLight = (rawID >> 24) == 0xFE;
+				if (mod->IsLight() ? (rawID > 0xFFF && !fullLight) : fullLight) return nullptr;
+				return fusionframework::forms::LookupForm<T>(rawID, pluginView);
 			} catch (...) {
 				return nullptr;
 			}

@@ -1,11 +1,6 @@
 * text=auto
-*.cpp text eol=lf
-*.h text eol=lf
-*.json text eol=lf
-*.ini text eol=crlf
-*.lua text eol=lf
-*.md text eol=lf
-*.psc text eol=crlf
-*.ps1 text eol=crlf
-*.txt text eol=crlf
+*.txt -text whitespace=cr-at-eol
+*.ini -text whitespace=cr-at-eol
+*.psc -text whitespace=cr-at-eol
+licenses/** -text whitespace=-blank-at-eol,-blank-at-eof
 src/xbyak/** whitespace=-blank-at-eol,-space-before-tab
