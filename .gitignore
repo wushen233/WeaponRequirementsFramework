@@ -1,8 +1,8 @@
 /.deps/
 /.xmake/
 /build/
+/data/
 /vsxmake2022/
-xmake-requires.lock
 *.dll
 *.exp
 *.ilk
