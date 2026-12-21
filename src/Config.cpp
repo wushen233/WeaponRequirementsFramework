@@ -1,5 +1,6 @@
 ﻿#include "pch.h"
 #include "Config.h"
+#include "FusionSettings.h"
 #include "FormResolver.h"
 #include <ConfigReader.h>
 #include <fstream>
@@ -13,67 +14,11 @@ namespace WRF
 	}
 
 	void Config::LoadAllSettings() {
-		LoadINI();
+		FusionSettings::Read(*this);
 		LoadMSFCompatibility();
 		LoadCustomAmmo();
 		LoadCustomSkills();
 		LoadCustomStrengths();
-	}
-
-	void Config::LoadINI() {
-		std::filesystem::path defaultPath = "Data\\MCM\\Config\\Weapon Requirements Framework\\settings.ini";
-		std::filesystem::path userPath = "Data\\MCM\\Settings\\Weapon Requirements Framework.ini";
-		CSimpleIniA defaultIni, userIni;
-		defaultIni.SetUnicode(); defaultIni.SetSpaces(false);
-		defaultIni.LoadFile(defaultPath.string().c_str());
-		userIni.SetUnicode(); userIni.SetSpaces(false);
-		userIni.LoadFile(userPath.string().c_str());
-
-		auto getBool = [&](const char* sec, const char* key, bool def) {
-			if (userIni.GetValue(sec, key)) return userIni.GetBoolValue(sec, key);
-			if (defaultIni.GetValue(sec, key)) return defaultIni.GetBoolValue(sec, key);
-			return def;
-			};
-		auto getInt = [&](const char* sec, const char* key, int def) {
-			if (userIni.GetValue(sec, key)) return (int)userIni.GetLongValue(sec, key);
-			if (defaultIni.GetValue(sec, key)) return (int)defaultIni.GetLongValue(sec, key);
-			return def;
-			};
-		auto getFloat = [&](const char* sec, const char* key, float def) {
-			if (userIni.GetValue(sec, key)) return (float)userIni.GetDoubleValue(sec, key);
-			if (defaultIni.GetValue(sec, key)) return (float)defaultIni.GetDoubleValue(sec, key);
-			return def;
-			};
-
-		bModEnabled = getBool("Main", "bModEnabled", true);
-		bDebugMode = getBool("Main", "bDebugMode", false);
-		bShowUI = getBool("UI", "bShowUI", true);
-		iUIDamageDisplayMode = getInt("UI", "iUIDamageDisplayMode", 0);
-		// ----- 弹药需求计算模式 -----
-		int ammoModeVal = getInt("Modifiers", "iAmmoCalcMode", 0);
-		iAmmoCalcMode = (ammoModeVal == 1) ? AmmoCalcMode::kWeightBased : AmmoCalcMode::kFixedConfig;
-
-		bGatedSprint = getBool("Movement", "bGatedSprint", true);
-		bGatedRun = getBool("Movement", "bGatedRun", false);
-		iGatedThreshold = getInt("Movement", "iGatedThreshold", 4);
-		bPASoftGateEnabled = getBool("PowerArmor", "bPASoftGateEnabled", true);
-		iPenaltyMode = getInt("PowerArmor", "iPenaltyMode", 0);
-		iReq_AmmoBase = getInt("Requirements", "iReq_AmmoBase", 0);
-		bEnableAmmoReq = getBool("Modifiers", "bEnableAmmoReq", true);
-		bAmmoReqAlwaysActive = getBool("Modifiers", "bAmmoReqAlwaysActive", false);
-		bEnableCustomAmmoReq = getBool("Modifiers", "bEnableCustomAmmoReq", true);
-		bAmmoReqCompensation = getBool("Modifiers", "bAmmoReqCompensation", true);
-		bHeavyGunnerReduction = getBool("Reductions", "bHeavyGunnerReduction", true);
-		fSkillDamageBase = getFloat("Penalties", "fSkillDamageBase", 0.50f);
-		fSkillDamageMax = getFloat("Penalties", "fSkillDamageMax", 1.00f);
-		fSwayDynCoef = getFloat("Penalties", "fSwayDynCoef", 0.25f);
-		fGunDamageDynCoef = getFloat("Penalties", "fGunDamageDynCoef", 0.00f);
-		fThrownDamageDynCoef = getFloat("Penalties", "fThrownDamageDynCoef", 0.00f);
-		fSpreadDynCoef = getFloat("Penalties", "fSpreadDynCoef", 0.20f);
-		fMeleeStrPenaltyMult = getFloat("Penalties", "fMeleeStrPenaltyMult", 0.15f);
-		fMeleeSkillPenaltyMult = getFloat("Penalties", "fMeleeSkillPenaltyMult", 0.10f);
-		fVATSAccuracyDynCoef = getFloat("Penalties", "fVATSAccuracyDynCoef", 0.10f);
-		fDamageMinLimit = getFloat("Penalties", "fDamageMinLimit", 0.1f);
 	}
 
 	void Config::LoadMSFCompatibility() {
@@ -153,7 +98,7 @@ namespace WRF
 			[&](const nlohmann::json& j, const auto&) {
 				if (j.value("module", "") != "weaponSkills" || !j.contains("Rules")) return;
 				const auto requiredPlugin = j.value("RequiredPlugin", "");
-				if (!requiredPlugin.empty() && !RE::TESDataHandler::GetSingleton()->LookupModByName(requiredPlugin)) return;
+				if (!requiredPlugin.empty() && !fusionframework::forms::LoadedFile(requiredPlugin)) return;
 				const int filePri = j.value("ProviderPriority", 0);
 				for (const auto& item : j["Rules"]) {
 					SkillMapping mapping;
@@ -201,7 +146,7 @@ namespace WRF
 			[&](const nlohmann::json& j, const auto&) {
 				if (j.value("module", "") != "weaponStrength" || !j.contains("Rules")) return;
 				const auto requiredPlugin = j.value("RequiredPlugin", "");
-				if (!requiredPlugin.empty() && !RE::TESDataHandler::GetSingleton()->LookupModByName(requiredPlugin)) return;
+				if (!requiredPlugin.empty() && !fusionframework::forms::LoadedFile(requiredPlugin)) return;
 				const int filePri = j.value("ProviderPriority", 0);
 				for (const auto& item : j["Rules"]) {
 					StrengthMapping mapping;
@@ -230,7 +175,7 @@ namespace WRF
 
 	template <typename T>
 	void LoadFormInternal(T*& ptr, const std::string& modName, std::uint32_t localID, const char*) {
-		ptr = RE::TESDataHandler::GetSingleton()->LookupForm<T>(localID, modName);
+		ptr = fusionframework::forms::LookupForm<T>(localID, modName);
 	}
 	template <typename T>
 	void LoadVanillaInternal(T*& ptr, std::uint32_t id, const char*) {

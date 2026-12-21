@@ -1,5 +1,4 @@
 ﻿#pragma once
-#include <SimpleIni.h>
 #include <nlohmann/json.hpp>
 
 namespace WRF
@@ -52,17 +51,18 @@ namespace WRF
 		std::vector<AmmoWeightMapping> CustomAmmoWeightMappings;
 		std::vector<std::string> IconPool;
 
-		// --- MCM 配置变量 ---
+		// --- Fusion Settings ---
 		bool bModEnabled{ true };
 		bool bDebugMode{ false };
 		bool bShowUI{ true };
+		bool bCardText{ false };
 		int iUIDamageDisplayMode{ 0 };
 
-		AmmoCalcMode iAmmoCalcMode{ AmmoCalcMode::kFixedConfig };
+		AmmoCalcMode iAmmoCalcMode{ AmmoCalcMode::kWeightBased };
 
 		bool bGatedSprint{ true };
 		bool bGatedRun{ false };
-		int iGatedThreshold{ 2 };
+		int iGatedThreshold{ 4 };
 		bool bPASoftGateEnabled{ true };
 		int iPenaltyMode{ 0 };
 		int iReq_AmmoBase{ 0 };
@@ -126,7 +126,6 @@ namespace WRF
 
 	private:
 		Config() = default;
-		void LoadINI();
 		void LoadMSFCompatibility();
 		void LoadCustomAmmo();
 		void LoadCustomSkills();

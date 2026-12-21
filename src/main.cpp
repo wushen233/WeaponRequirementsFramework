@@ -1,36 +1,30 @@
 #include "pch.h"
 #include "Config.h"
 #include "Mechanics.h"
-#include "UI.h"
-#include "IIF_API.h"
+#include <fusionframework/Require.h>
+#include "FusionIntegration.h"
+#include "FusionSettings.h"
 #include "ClassificationManager.h"
-#include <fstream>
-#include <nlohmann/json.hpp>
-
-#define PLUGIN_NAME "WeaponRequirementsFramework"
-#define PLUGIN_VERSION_MAJOR 1
-#define PLUGIN_VERSION_MINOR 2
-#define PLUGIN_VERSION_PATCH 0
 
 namespace WRF {
     bool IsModEnabled(std::monostate) { return Config::GetSingleton()->bModEnabled; }
     float GetEquippedTotalRequirement(std::monostate, RE::Actor* a_actor) {
-        RE::TESObjectWEAP* w = nullptr; RE::TBO_InstanceData* i = nullptr;
-        return Mechanics::GetEquippedMainWeapon(a_actor, w, i) ? Mechanics::CalculateRequirement(a_actor, w, i, true) : 0.0f;
+        const auto selected = Mechanics::GetEquippedMainWeapon(a_actor);
+        return selected.weapon ? Mechanics::CalculateRequirement(a_actor, selected.weapon, selected.instance.get(), true) : 0.0f;
     }
     float GetEquippedBaseRequirement(std::monostate, RE::Actor* a_actor) {
-        RE::TESObjectWEAP* w = nullptr; RE::TBO_InstanceData* i = nullptr;
-        return Mechanics::GetEquippedMainWeapon(a_actor, w, i) ? Mechanics::CalculateRequirement(a_actor, w, i, false) : 0.0f;
+        const auto selected = Mechanics::GetEquippedMainWeapon(a_actor);
+        return selected.weapon ? Mechanics::CalculateRequirement(a_actor, selected.weapon, selected.instance.get(), false) : 0.0f;
     }
     std::int32_t GetAmmoRequirementValue(std::monostate, RE::TESForm* a_ammo) { return Mechanics::GetAmmoRequirement(a_ammo); }
     float GetActorStrengthDeficit(std::monostate, RE::Actor* a_actor) { return Mechanics::GetStrengthDeficit(a_actor); }
     bool IsEquippedHeavyWeapon(std::monostate, RE::Actor* a_actor) {
-        RE::TESObjectWEAP* w = nullptr; RE::TBO_InstanceData* i = nullptr;
-        return Mechanics::GetEquippedMainWeapon(a_actor, w, i) ? Mechanics::IsHeavyWeapon(w, i) : false;
+        const auto selected = Mechanics::GetEquippedMainWeapon(a_actor);
+        return selected.weapon ? Mechanics::IsHeavyWeapon(selected.weapon, selected.instance.get()) : false;
     }
     std::int32_t GetEquippedPAWeaponState(std::monostate, RE::Actor* a_actor) {
-        RE::TESObjectWEAP* w = nullptr; RE::TBO_InstanceData* i = nullptr;
-        return Mechanics::GetEquippedMainWeapon(a_actor, w, i) ? Mechanics::GetPAWeaponState(w, i) : 0;
+        const auto selected = Mechanics::GetEquippedMainWeapon(a_actor);
+        return selected.weapon ? Mechanics::GetPAWeaponState(selected.weapon, selected.instance.get()) : 0;
     }
 
     bool RegisterPapyrus(RE::BSScript::IVirtualMachine* vm) {
@@ -45,15 +39,12 @@ namespace WRF {
         return true;
     }
 
-    // Reload settings only on PauseMenu close (MCM is accessed through it)
-    class PauseMenuWatcher : public RE::BSTEventSink<RE::MenuOpenCloseEvent> {
+    class PipboyWatcher : public RE::BSTEventSink<RE::MenuOpenCloseEvent> {
     public:
-        static PauseMenuWatcher* GetSingleton() { static PauseMenuWatcher s; return &s; }
+        static PipboyWatcher* GetSingleton() { static PipboyWatcher s; return &s; }
         RE::BSEventNotifyControl ProcessEvent(const RE::MenuOpenCloseEvent& e, RE::BSTEventSource<RE::MenuOpenCloseEvent>*) override {
-            if (!e.opening && e.menuName == "PauseMenu") {
-                Config::GetSingleton()->LoadAllSettings();
-                if (auto t = F4SE::GetTaskInterface())
-                    t->AddTask([]() { Mechanics::RefreshStatus(RE::PlayerCharacter::GetSingleton()); });
+            if (e.opening && e.menuName == "PipboyMenu") {
+                if (auto task = F4SE::GetTaskInterface()) task->AddTask(Fusion::BindCard);
             }
             return RE::BSEventNotifyControl::kContinue;
         }
@@ -64,83 +55,6 @@ static bool g_hooksInstalled = false;
 static bool g_gameDataInitialized = false;
 static bool g_gameDataInitQueued = false;
 
-namespace {
-    bool g_iifProviderRegistered = false;
-
-    struct ItemUICardLayout
-    {
-        int priority{ 1 };
-        std::string anchorTarget{ "CND" };
-        std::string anchorMode{ "before" };
-        std::string fallbackAnchorTarget{ "$ammo" };
-        std::string fallbackAnchorMode{ "after" };
-    };
-
-    ItemUICardLayout LoadItemUICardLayout()
-    {
-        ItemUICardLayout layout;
-        constexpr const char* path = "Data\\F4SE\\Plugins\\Weapon Requirements Framework\\ItemUICards.json";
-        try {
-            std::ifstream file(path);
-            if (!file.is_open()) return layout;
-
-            auto root = nlohmann::json::parse(file, nullptr, true, true);
-            if (!root.is_object()) return layout;
-
-            const nlohmann::json* card = nullptr;
-            if (root.contains("ItemUICards") && root["ItemUICards"].is_object()) {
-                auto& cards = root["ItemUICards"];
-                if (cards.contains("$StrengthReq") && cards["$StrengthReq"].is_object()) card = &cards["$StrengthReq"];
-            }
-            if (!card && root.contains("$StrengthReq") && root["$StrengthReq"].is_object()) {
-                card = &root["$StrengthReq"];
-            }
-            if (!card) return layout;
-
-            layout.priority = card->value("priority", layout.priority);
-            layout.anchorTarget = card->value("anchorTarget", layout.anchorTarget);
-            layout.anchorMode = card->value("anchorMode", layout.anchorMode);
-            layout.fallbackAnchorTarget = card->value("fallbackAnchorTarget", layout.fallbackAnchorTarget);
-            layout.fallbackAnchorMode = card->value("fallbackAnchorMode", layout.fallbackAnchorMode);
-        }
-        catch (const std::exception& e) {
-            REX::WARN("[WRF-IIF] Failed to load ItemUICards.json: {}", e.what());
-        }
-        catch (...) {
-            REX::WARN("[WRF-IIF] Failed to load ItemUICards.json.");
-        }
-        return layout;
-    }
-
-    void RegisterIIFProvider()
-    {
-        if (g_iifProviderRegistered) return;
-
-        auto messaging = F4SE::GetMessagingInterface();
-        if (!messaging) return;
-
-        REX::INFO("[WRF-IIF] Provider registration begin.");
-
-        static ItemUICardLayout layout = LoadItemUICardLayout();
-        IIF_API::CPPCardRegistration reg;
-        reg.id = "$StrengthReq";
-        reg.defaultPriority = layout.priority;
-        reg.defaultAnchorTarget = layout.anchorTarget.c_str();
-        reg.defaultAnchorMode = layout.anchorMode.c_str();
-        reg.fallbackAnchorTarget = layout.fallbackAnchorTarget.c_str();
-        reg.fallbackAnchorMode = layout.fallbackAnchorMode.c_str();
-
-        IIF_API::ProviderConfig cfg;
-        cfg.cards = { reg };
-        cfg.damageModifier = WRF::Mechanics::OnCombatDamageCalculate;
-
-        IIF_API::RegisterCardProvider(messaging, WRF::UI::OnIIFMessage, cfg);
-        g_iifProviderRegistered = true;
-
-        REX::INFO("[WRF-IIF] Provider registration end.");
-    }
-}
-
 void OnF4SEMessage(F4SE::MessagingInterface::Message* a_msg) {
     if (!a_msg) return;
 
@@ -149,10 +63,10 @@ void OnF4SEMessage(F4SE::MessagingInterface::Message* a_msg) {
 
         REX::INFO("[WRF] Deferred game-data initialization begin.");
         WRF::Classification::Load();
-        WRF::Config::GetSingleton()->LoadAllSettings();
-        WRF::Config::GetSingleton()->LoadForms();
+        WRF::Fusion::Initialize();
+        WRF::Mechanics::WatchStrength();
         if (auto ui = RE::UI::GetSingleton()) {
-            ui->GetEventSource<RE::MenuOpenCloseEvent>()->RegisterSink(WRF::PauseMenuWatcher::GetSingleton());
+            ui->GetEventSource<RE::MenuOpenCloseEvent>()->RegisterSink(WRF::PipboyWatcher::GetSingleton());
         }
         g_gameDataInitialized = true;
         REX::INFO("[WRF] Deferred game-data initialization end.");
@@ -175,16 +89,21 @@ void OnF4SEMessage(F4SE::MessagingInterface::Message* a_msg) {
         REX::INFO("[WRF] Deferred game-data initialization queued.");
     };
 
-    if (a_msg->type == F4SE::MessagingInterface::kPostLoad) {
-        RegisterIIFProvider();
-    }
-    else if (a_msg->type == F4SE::MessagingInterface::kGameDataReady) {
+    const auto registerFusion = [] {
+        WRF::FusionSettings::Register();
+        static const bool registered = [] { WRF::Fusion::Register(); return true; }();
+    };
+
+    if (a_msg->type == F4SE::MessagingInterface::kGameDataReady) {
+        if (!a_msg->data) return;
+        registerFusion();
         // DataHandler's file array can still be changing here. Do not resolve
         // plugin-backed forms or MSF identifiers from this callback.
         REX::INFO("[WRF] GameDataReady observed; waiting for GameLoaded task boundary.");
     }
     else if (a_msg->type == F4SE::MessagingInterface::kGameLoaded) {
         // Queue after this message returns so TESDataHandler::files is stable.
+        registerFusion();
         queueGameDataInitialization();
     }
     else if (a_msg->type == F4SE::MessagingInterface::kPostLoadGame || a_msg->type == F4SE::MessagingInterface::kNewGame) {
@@ -224,6 +143,7 @@ extern "C" __declspec(dllexport) bool F4SEAPI F4SEPlugin_Load(const F4SE::LoadIn
     static std::once_flag once;
     std::call_once(once, [&]() {
         OGSupport::Init(a_f4se);
+        if (!fusionframework::require::Check(PLUGIN_NAME, {fusionframework::require::kFramework}).empty()) return;
         REL::GetTrampoline().create(128);
 
         if (auto msg = F4SE::GetMessagingInterface()) {
