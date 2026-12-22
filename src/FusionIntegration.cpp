@@ -3,6 +3,7 @@
 #include "Config.h"
 #include "FusionSettings.h"
 #include "Mechanics.h"
+#include "Translation.h"
 
 #include <fusionhud/Provider.h>
 #include <fusionframework/Damage.h>
@@ -89,6 +90,40 @@ namespace WRF::Fusion
             if (sink) sink(context, skill.name.c_str(), skill.icon.c_str(), cfg->bCardText);
             return skill.hasReq || strength > 0;
         } catch (...) { return false; }
+    }
+
+    static void InspectRequirements(void*, const FUSIONHUD_InspectSubject* subject,
+        FUSIONHUD_InspectItem*, FUSIONHUD_InspectEffectSink* effects) noexcept
+    {
+        if (!subject || !FUSIONHUD_HAS(FUSIONHUD_InspectSubject, subject, workbench) ||
+            subject->workbench || !effects || !effects->add) return;
+        try {
+            struct Labels { std::string skill; bool full = false; } labels;
+            int levels[2]{};
+            unsigned unmet = 0;
+            auto* object = static_cast<RE::TESBoundObject*>(const_cast<void*>(subject->object));
+            auto* extra = static_cast<RE::ExtraDataList*>(const_cast<void*>(subject->extra));
+            if (!ReadRequirements(object, extra, levels, &unmet,
+                [](void* context, const char* name, const char*, bool full) {
+                    *static_cast<Labels*>(context) = { name, full };
+                }, &labels)) return;
+
+            const bool cn = fusionframework::translations::ActiveLanguage().starts_with("zh");
+            std::string text = cn ? "需求 " : "Requires ";
+            if (levels[0] >= 0) {
+                text += labels.full && !labels.skill.empty() ? labels.skill : (cn ? "技能" : "SKL");
+                text += " " + std::to_string(levels[0]);
+                if (unmet & 1u) text += " (!)";
+            }
+            if (levels[1] >= 0) {
+                if (levels[0] >= 0) text += " / ";
+                text += labels.full ? (cn ? "力量 " : "Strength ") : "STR ";
+                text += std::to_string(levels[1]);
+                if (unmet & 2u) text += " (!)";
+            }
+            const FUSIONHUD_InspectEffect effect{ sizeof(FUSIONHUD_InspectEffect), "WRF.Requirements", text.c_str(), 0 };
+            effects->add(effects->host, &effect);
+        } catch (...) { REX::ERROR("[WRF] Failed to format requirements"); }
     }
 
     extern "C" __declspec(dllexport) bool WRF_CardRequirementsV1(RE::TESBoundObject* object,
@@ -232,6 +267,18 @@ namespace WRF::Fusion
         Config::GetSingleton()->LoadAllSettings();
         Config::GetSingleton()->LoadForms();
         ready = true;
+        lock.unlock();
+
+        static const auto provider = [] {
+            FUSIONHUD_Provider value{};
+            value.size = sizeof(value);
+            value.name = "WRF.Requirements";
+            value.inspectItem = InspectRequirements;
+            return value;
+        }();
+        const auto* host = fusionhud::FindHost();
+        const bool registered = host && host->registerProvider && host->registerProvider(&provider);
+        REX::INFO("[WRF] Fusion HUD requirement cards registered={}", registered);
     }
 
     void ReloadSettings()
