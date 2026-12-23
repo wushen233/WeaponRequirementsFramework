@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "FusionIntegration.h"
+#include "RequirementRows.h"
 #include "Config.h"
 #include "FusionSettings.h"
 #include "Mechanics.h"
@@ -68,75 +69,39 @@ namespace WRF::Fusion
         }
     }
 
-    static bool ReadRequirements(RE::TESBoundObject* object,
-        RE::ExtraDataList* extra, int* levels, unsigned* unmet, void (*sink)(void*, const char*, const char*, bool), void* context) noexcept
+    static void InspectRequirements(void*, const FUSIONHUD_InspectSubject* subject,
+        FUSIONHUD_InspectItem*, FUSIONHUD_InspectEffectSink*) noexcept
     {
+        const auto* sink = RequirementSink(subject);
+        if (!sink) return;
         try {
-            auto* player = RE::PlayerCharacter::GetSingleton();
-            if (!player || !object || !levels || !unmet) return false;
-            std::shared_lock lock(settings);
-            auto* cfg = Config::GetSingleton();
-            if (!ready || !cfg->bModEnabled || !cfg->bShowUI) return false;
+            auto* object = static_cast<RE::TESBoundObject*>(const_cast<void*>(subject->object));
             auto* weapon = object->As<RE::TESObjectWEAP>();
-            if (!weapon) return false;
+            auto* player = RE::PlayerCharacter::GetSingleton();
+            if (!player || !weapon) return;
+
+            std::shared_lock lock(settings);
+            const auto* cfg = Config::GetSingleton();
+            if (!ready || !cfg->bModEnabled || !cfg->bShowUI) return;
+            auto* extra = static_cast<RE::ExtraDataList*>(const_cast<void*>(subject->extra));
             auto* entry = extra ? extra->GetByType<RE::ExtraInstanceData>() : nullptr;
             auto* instance = entry ? entry->data.get() : nullptr;
             const auto skill = Mechanics::GetSkillRequirement(player, weapon, instance);
             const auto strength = Mechanics::CalculateRequirement(player, weapon, instance);
-            levels[0] = skill.hasReq ? int(skill.reqValue) : -1;
-            levels[1] = strength > 0 ? int(strength) : -1;
-            *unmet = (skill.hasReq && skill.deficit > 0 ? 1u : 0u) |
-                (strength > 0 && Mechanics::GetStrengthDeficit(player, weapon, instance) > 0 ? 2u : 0u);
-            if (sink) sink(context, skill.name.c_str(), skill.icon.c_str(), cfg->bCardText);
-            return skill.hasReq || strength > 0;
-        } catch (...) { return false; }
-    }
+            if (!skill.hasReq && !(strength > 0)) return;
 
-    static void InspectRequirements(void*, const FUSIONHUD_InspectSubject* subject,
-        FUSIONHUD_InspectItem*, FUSIONHUD_InspectEffectSink* effects) noexcept
-    {
-        if (!subject || !FUSIONHUD_HAS(FUSIONHUD_InspectSubject, subject, workbench) ||
-            subject->workbench || !effects || !effects->add) return;
-        try {
-            struct Labels { std::string skill; bool full = false; } labels;
-            int levels[2]{};
-            unsigned unmet = 0;
-            auto* object = static_cast<RE::TESBoundObject*>(const_cast<void*>(subject->object));
-            auto* extra = static_cast<RE::ExtraDataList*>(const_cast<void*>(subject->extra));
-            if (!ReadRequirements(object, extra, levels, &unmet,
-                [](void* context, const char* name, const char*, bool full) {
-                    *static_cast<Labels*>(context) = { name, full };
-                }, &labels)) return;
+            RequirementData data{{skill.hasReq ? int(skill.reqValue) : -1, strength > 0 ? int(strength) : -1},
+                              {skill.hasReq && skill.deficit > 0,
+                               strength > 0 && Mechanics::GetStrengthDeficit(player, weapon, instance) > 0},
+                              skill.name, skill.icon, cfg->bCardText};
+            lock.unlock();
 
             const bool cn = fusionframework::translations::ActiveLanguage().starts_with("zh");
-            std::string text = cn ? "需求 " : "Requires ";
-            if (levels[0] >= 0) {
-                text += labels.full && !labels.skill.empty() ? labels.skill : (cn ? "技能" : "SKL");
-                text += " " + std::to_string(levels[0]);
-                if (unmet & 1u) text += " (!)";
-            }
-            if (levels[1] >= 0) {
-                if (levels[0] >= 0) text += " / ";
-                text += labels.full ? (cn ? "力量 " : "Strength ") : "STR ";
-                text += std::to_string(levels[1]);
-                if (unmet & 2u) text += " (!)";
-            }
-            const FUSIONHUD_InspectEffect effect{ sizeof(FUSIONHUD_InspectEffect), "WRF.Requirements", text.c_str(), 0 };
-            effects->add(effects->host, &effect);
-        } catch (...) { REX::ERROR("[WRF] Failed to format requirements"); }
-    }
-
-    extern "C" __declspec(dllexport) bool WRF_CardRequirementsV1(RE::TESBoundObject* object,
-        RE::ExtraDataList* extra, int* levels, unsigned* unmet) noexcept
-    {
-        return ReadRequirements(object, extra, levels, unmet, nullptr, nullptr);
-    }
-
-    extern "C" __declspec(dllexport) bool WRF_CardRequirementsV2(RE::TESBoundObject* object,
-        RE::ExtraDataList* extra, int* levels, unsigned* unmet,
-        void (*sink)(void*, const char*, const char*, bool), void* context) noexcept
-    {
-        return ReadRequirements(object, extra, levels, unmet, sink, context);
+            if (data.skill.empty()) data.skill = cn ? "技能" : "SKL";
+            const auto* values = RE::ActorValue::GetSingleton();
+            const char* name = values && values->strength ? values->strength->GetFullName() : nullptr;
+            PublishRequirements(*sink, data, L10n::T("$WRF_Requires"), name && *name ? name : (cn ? "力量" : "Strength"));
+        } catch (...) { REX::ERROR("[WRF] Failed to publish requirements"); }
     }
 
     extern "C" __declspec(dllexport) float WRF_CardSkillFactorV1(RE::TESBoundObject* object,

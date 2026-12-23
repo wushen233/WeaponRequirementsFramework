@@ -17,6 +17,13 @@ Mod page and downloads: [Weapon Requirements Framework on Nexus Mods](https://ww
 - Public native Papyrus query API
 - Multi-runtime Fallout 4 support through CommonLibF4
 
+## Requirement rows
+
+Build with FUSIONHUD_DIR pointing to a Fusion HUD SDK that defines FUSIONHUD_REQUIREMENT_ROWS_V1.
+The inspectItem provider supplies one row on inspection, container and barter cards. A host
+without this extension gets no extra row or description text. The Pip-Boy binding is unchanged.
+This build removes the experimental WRF_CardRequirementsV1 and V2 query exports.
+
 ## Source layout
 
 - `src`: native F4SE/CommonLibF4 plugin and Fusion integration.

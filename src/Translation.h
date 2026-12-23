@@ -16,7 +16,7 @@ namespace WRF::L10n
         if (key == "$WRF_CardText" || key == "$WRF_CardTextHelp") {
             const bool cn = fusionframework::translations::ActiveLanguage().starts_with("zh");
             if (key == "$WRF_CardText") return fusionframework::translations::Text(key, cn ? "非 Pip-Boy 菜单显示需求全称" : "Full requirement labels outside the Pip-Boy");
-            return fusionframework::translations::Text(key, cn ? "在容器、交易和检视中显示技能或辅助能力名称及力量。关闭时使用简称。(!) 表示未满足需求。" : "Show skill or perk names and Strength in containers, trade and inspection. Disable for SKL and STR. (!) marks unmet requirements.");
+            return fusionframework::translations::Text(key, cn ? "开启时显示完整名称，关闭时优先显示图标。技能和力量分别标记是否达标。" : "Show full names instead of icons. Skill and Strength are coloured separately to indicate whether each requirement is met.");
         }
         return fusionframework::translations::Text(key, key);
     }
