@@ -86,6 +86,8 @@ namespace WRF::Fusion
             auto* extra = static_cast<RE::ExtraDataList*>(const_cast<void*>(subject->extra));
             auto* entry = extra ? extra->GetByType<RE::ExtraInstanceData>() : nullptr;
             auto* instance = entry ? entry->data.get() : nullptr;
+            if (subject->workbench && FUSIONHUD_HAS(FUSIONHUD_InspectSubject, subject, previewInstance) && subject->previewInstance)
+                instance = static_cast<RE::TBO_InstanceData*>(const_cast<void*>(subject->previewInstance));
             const auto skill = Mechanics::GetSkillRequirement(player, weapon, instance);
             const auto strength = Mechanics::CalculateRequirement(player, weapon, instance);
             if (!skill.hasReq && !(strength > 0)) return;
