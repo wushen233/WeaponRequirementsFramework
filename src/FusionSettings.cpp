@@ -228,7 +228,7 @@ namespace WRF::FusionSettings
         page.active = options[0].group;
         page.Refresh();
         if (!fusionui::Register(page, {.name = "WRFSettings", .settings = true, .settingsLabel = "$WRF_DisplayName",
-                .settingsCategory = "Fusion", .settingsVersion = "2.0.0", .settingsReset = [] { page.Apply(true); }})) {
+                .settingsCategory = "wushen", .settingsVersion = "2.0.0", .settingsReset = [] { page.Apply(true); }})) {
             REX::ERROR("[WRF] Fusion settings registration failed");
             page.rows.clear();
             return;
