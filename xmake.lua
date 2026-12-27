@@ -32,6 +32,9 @@ local hud = os.getenv("FUSIONHUD_DIR") or path.join(fo4_workspace_root, "project
 if not os.isfile(path.join(hud, "include/fusionhud/Provider.h")) then
     raise("Missing Fusion HUD headers")
 end
+if not os.isfile(path.join(framework, "include", "fusionframework", "SettingsBackup.h")) then
+    raise("Fusion Framework 4.x SDK with SettingsBackup.h required. Set FUSIONFRAMEWORK_DIR to the integration SDK.")
+end
 if os.getenv("WRF_RELEASE_ROOT") then
     add_cxflags("/d1trimfile:" .. path.translate(os.getenv("WRF_RELEASE_ROOT")) .. "\\", {force = true})
 end

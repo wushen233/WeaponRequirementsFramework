@@ -144,6 +144,8 @@ extern "C" __declspec(dllexport) bool F4SEAPI F4SEPlugin_Load(const F4SE::LoadIn
     std::call_once(once, [&]() {
         OGSupport::Init(a_f4se);
         if (!fusionframework::require::Check(PLUGIN_NAME, {fusionframework::require::kFramework}).empty()) return;
+        static_assert(FUSIONFRAMEWORK_VERSION_MAJOR == 4, "Use the Fusion Framework 4.x SDK");
+        REX::INFO("[WRF] Fusion Framework 4.x version and imported functions verified.");
         REL::GetTrampoline().create(128);
 
         if (auto msg = F4SE::GetMessagingInterface()) {

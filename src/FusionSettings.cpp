@@ -8,6 +8,8 @@
 #include <fusionframework/Translations.h>
 #include <fusionframework/Task.h>
 #include <fusionframework/Paths.h>
+#include <fusionframework/SettingsBackup.h>
+#include <vector>
 #include <fusionui/Settings.h>
 #include <fusionui/modern/Widgets.h>
 #include <cmath>
@@ -37,6 +39,30 @@ namespace WRF::FusionSettings
             static const auto path = fusionframework::paths::GameRoot() / "Data/F4SE/Plugins/WeaponRequirementsFramework.toml";
             static cfg::Store store(path, defaults);
             return store;
+        }
+
+        void QueueReload()
+        {
+            if (auto* tasks = F4SE::GetTaskInterface())
+                tasks->AddTask([] {
+                    WRF::Fusion::ReloadSettings();
+                    Mechanics::RefreshStatus(RE::PlayerCharacter::GetSingleton());
+                });
+        }
+
+        void RegisterBackup()
+        {
+            namespace backup = fusionframework::backup;
+            std::vector<backup::Label> labels;
+            for (const auto& o : options) labels.push_back({o.table, o.key, o.label});
+            const auto result = backup::Register({sizeof(backup::FileV1), "WeaponRequirementsFramework", "$WRF_DisplayName",
+                labels.data(), static_cast<std::uint32_t>(labels.size()), QueueReload});
+            if (result == backup::Result::Registered)
+                REX::INFO("[WRF] Fusion backup v1 registered file=WeaponRequirementsFramework.toml labels={}", labels.size());
+            else if (result == backup::Result::Unavailable)
+                REX::WARN("[WRF] Fusion backup v1 unavailable. Settings remain local. Install a Framework build with third-party backups.");
+            else
+                REX::ERROR("[WRF] Fusion backup v1 registration rejected for WeaponRequirementsFramework.toml");
         }
 
         struct Row {
@@ -93,13 +119,7 @@ namespace WRF::FusionSettings
                 failed = !saved;
                 edits = {};
                 pending = false;
-                if (saved) {
-                    if (auto* tasks = F4SE::GetTaskInterface())
-                        tasks->AddTask([] {
-                            WRF::Fusion::ReloadSettings();
-                            Mechanics::RefreshStatus(RE::PlayerCharacter::GetSingleton());
-                        });
-                }
+                if (saved) QueueReload();
             }
 
             void Draw(const fusionui::FrameContext&) override
@@ -233,6 +253,7 @@ namespace WRF::FusionSettings
             page.rows.clear();
             return;
         }
+        RegisterBackup();
         static std::atomic_uint32_t indexed{};
         const auto rebuild = [] {
             const auto current = fusionframework::translations::detail::FrameworkGeneration();

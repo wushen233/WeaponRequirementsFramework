@@ -9,6 +9,7 @@
 #include <fusionhud/Provider.h>
 #include <fusionframework/Damage.h>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <shared_mutex>
 
@@ -72,8 +73,19 @@ namespace WRF::Fusion
     static void InspectRequirements(void*, const FUSIONHUD_InspectSubject* subject,
         FUSIONHUD_InspectItem*, FUSIONHUD_InspectEffectSink*) noexcept
     {
+        if (!subject || !FUSIONHUD_HAS(FUSIONHUD_InspectSubject, subject, object) || !subject->object) return;
         const auto* sink = RequirementSink(subject);
-        if (!sink) return;
+        if (!sink) {
+            static std::atomic_flag warned{};
+            if (!warned.test_and_set())
+                REX::WARN("[WRF] No compatible requirement row sink on this inspect card (subject bytes={}). "
+                    "Use a Fusion HUD build with requirement rows v1 for non-Pip-Boy cards.", subject->size);
+            return;
+        }
+        static std::atomic_flag reported{};
+        if (!reported.test_and_set())
+            REX::INFO("[WRF] Fusion HUD requirement rows v1 detected. Workbench preview field={}",
+                FUSIONHUD_HAS(FUSIONHUD_InspectSubject, subject, previewInstance));
         try {
             auto* object = static_cast<RE::TESBoundObject*>(const_cast<void*>(subject->object));
             auto* weapon = object->As<RE::TESObjectWEAP>();
@@ -244,7 +256,15 @@ namespace WRF::Fusion
             return value;
         }();
         const auto* host = fusionhud::FindHost();
-        const bool registered = host && host->registerProvider && host->registerProvider(&provider);
+        if (!host || !host->registerProvider) {
+            REX::WARN("[WRF] Fusion HUD provider API unavailable or incompatible. Non-Pip-Boy requirement cards disabled.");
+            return;
+        }
+        REX::INFO("[WRF] Fusion HUD ABI={} bytes={} pipboySelection={}", host->abiVersion, host->size, host->pipboySelection != nullptr);
+        if (!host->pipboySelection)
+            REX::WARN("[WRF] Fusion HUD Pip-Boy selection API unavailable. Selected stack details may be missing.");
+        const bool registered = host->registerProvider(&provider);
+        if (!registered) REX::WARN("[WRF] Fusion HUD rejected WRF.Requirements");
         REX::INFO("[WRF] Fusion HUD requirement cards registered={}", registered);
     }
 

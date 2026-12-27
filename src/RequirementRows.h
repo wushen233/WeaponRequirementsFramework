@@ -1,5 +1,8 @@
 #pragma once
 #include <fusionhud/Abi.h>
+#ifndef FUSIONHUD_REQUIREMENT_ROWS_V1
+#error "Fusion HUD requirement rows v1 SDK required. Set FUSIONHUD_DIR to the integration SDK."
+#endif
 #include <array>
 #include <string>
 #include <string_view>
